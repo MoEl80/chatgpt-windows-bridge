@@ -121,6 +121,14 @@ The direct `read_file`, `write_file` and `edit_file` tools still refuse `.state`
 - `edit_file` rejects invalid UTF-8 rather than silently corrupting bytes, and is capped at 50 MB. It checks the original hash even when no hash is supplied. Use binary/base64 workflows or a deliberate shell command for other encodings.
 - Root checks are application-level defenses, not an OS sandbox against another local process actively racing filesystem operations. Use a dedicated standard Windows account for stronger isolation.
 
+## Long-running jobs and log retention
+
+- Up to 8 simultaneous shell jobs; finish or stop an existing job to start another.
+- The most recent 32 completed jobs are available through job tools. Completed output retains its last 256,000 characters in memory, with earlier output offsets reported explicitly.
+- Individual job logs stop at 8 MiB; the bridge keeps the newest 64 completed job logs (plus active jobs). Older generated job logs are removed as new jobs start. Copy logs you need to retain elsewhere.
+- Access and tool audit logs rotate at 5 MiB with two backups each. Launcher and tunnel logs are separate.
+- The command exit code and log-write status are independent; a log failure is reported without crashing the command.
+
 ## Turning it off
 
 To stop and remove the automatic bridge task:

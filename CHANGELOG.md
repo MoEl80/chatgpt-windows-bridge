@@ -1,5 +1,11 @@
 # Changelog
 
+## December 2026 runtime follow-up
+
+- Bound concurrent jobs, retained completed results and per-job logs; rotate audit/access logs. Report truncated output and log failures separately.
+- Use exclusive temporary files for staged writes.
+- Add resource-retention regression tests.
+
 ## December 2026 hardening update
 
 - Pin allowed roots for the lifetime of the server, refuse redirected roots, and return HTTP 503 when they are unavailable. Validate roots before listening.

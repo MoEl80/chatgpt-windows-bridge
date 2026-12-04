@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { JobRetention, openJobLog, appendRotatingLog } from './job-retention.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATE = path.join(HERE, '.state');
@@ -137,17 +138,20 @@ function clip(text, from = 0) {
 }
 function audit(tool, detail, result) {
   const line = JSON.stringify({ t: new Date().toISOString(), tool, detail: String(detail ?? '').slice(0, 300), result }) + '\n';
-  fs.appendFile(path.join(STATE, 'calls.log'), line, () => {});
+  appendRotatingLog(path.join(STATE, 'calls.log'), line);
 }
 const commandAudit = (shell, cwd, command) => `${shell} cwd=${cwd || '?'} command_chars=${command.length} command_sha256=${sha256(Buffer.from(command, 'utf8'))}`;
 
 // ---------- jobs ----------
 const jobs = new Map();
+const retention = new JobRetention(jobs);
 let jobSeq = 0;
 function startJob(command, shell, cwd) {
+  retention.beforeStart();
+  retention.pruneLogs(JOBS_DIR, 63, new Set([...jobs.values()].filter(j=>!j.done).map(j=>path.basename(j.logPath))));
   const id = `j${Date.now().toString(36)}${(++jobSeq).toString(36)}`;
   const logPath = path.join(JOBS_DIR, `${id}.log`);
-  const log = fs.createWriteStream(logPath);
+  const log = openJobLog(logPath);
   let exe, args;
   if (shell === 'powershell') {
     const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n${command}`;
@@ -157,7 +161,7 @@ function startJob(command, shell, cwd) {
     exe = CONFIG.bash;
     args = ['-c', command];
   }
-  const job = { id, command, shell, cwd, logPath, out: '', dropped: 0, done: false, code: null, started: Date.now(), ended: null };
+  const job = { id, shell, cwd, logPath, log, out: '', dropped: 0, done: false, code: null, started: Date.now(), ended: null };
   const proc = spawn(exe, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CHATGPT_BRIDGE: '1' } });
   job.proc = proc;
   const decoders = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') };
@@ -180,7 +184,8 @@ function startJob(command, shell, cwd) {
       job.done = true;
       job.code = code;
       job.ended = Date.now();
-      log.end();
+      log.close();
+      retention.finish(job);
       resolve();
     };
     proc.on('error', (e) => { append(`\n[spawn error: ${e.message}]\n`); finish(-1); });
@@ -202,7 +207,9 @@ function describe(job, fromChar = 0) {
     : `STILL RUNNING after ${secs}s - job_id: ${job.id}. It keeps running; call job_output with this job_id to wait for more output.`;
   const local = Math.max(0, fromChar - job.dropped);
   const total = job.dropped + job.out.length;
-  return `${head}\nshell: ${job.shell}  cwd: ${job.cwd}  output_chars: ${total}  log: ${job.logPath}\n--- output ---\n${clip(job.out, local)}`;
+  const warning = job.log.error ? ' [log unavailable: '+job.log.error+']' : job.log.truncated ? ' [log capped at 8 MiB]' : '';
+  const omitted = fromChar < job.dropped ? '[... '+(job.dropped-fromChar)+' earlier chars no longer in memory ...]\n' : '';
+  return `${head}\nshell: ${job.shell}  cwd: ${job.cwd}  output_chars: ${total}  log: ${job.logPath}${warning}\n--- output ---\n${omitted}${clip(job.out, local)}`;
 }
 
 // ---------- MCP server ----------
@@ -346,8 +353,11 @@ function buildServer(cfg = CONFIG, canonicalRoots = validatedRoots(cfg)) {
   }
   async function atomicWrite(file, data, expected) {
     const tmp = `${file}.cgbridge-${crypto.randomBytes(4).toString('hex')}`;
+    let staged = false;
     try {
-      await fsp.writeFile(tmp, data);
+      const handle = await fsp.open(tmp, 'wx');
+      staged = true;
+      try { await handle.writeFile(data); } finally { await handle.close(); }
       // Re-resolve immediately before replacement so a junction/reparse point created
       // after the first check cannot silently redirect the direct file tool.
       resolve(file);
@@ -358,7 +368,7 @@ function buildServer(cfg = CONFIG, canonicalRoots = validatedRoots(cfg)) {
       // optimistic concurrency protection; it intentionally does not claim to be a lock.
       await checkExpected(file, expected);
       await fsp.rename(tmp, file);
-    } catch (e) { await fsp.rm(tmp, { force: true }); throw e; }
+    } catch (e) { if (staged) await fsp.rm(tmp, { force: true }); throw e; }
   }
 
   if (full) server.registerTool('write_file', {
@@ -488,7 +498,7 @@ export async function startHttp({ port = PORT, token = loadToken(), config = CON
     const t0 = Date.now();
     res.on('finish', () => {
       const shown = url.split(token).join('<secret>');
-      fs.appendFile(path.join(STATE, 'access.log'), `${new Date().toISOString()} ${req.method} ${shown} ${res.statusCode} ${Date.now() - t0}ms ua=${JSON.stringify(req.headers['user-agent'] || '')} accept=${JSON.stringify(req.headers.accept || '')}\n`, () => {});
+      appendRotatingLog(path.join(STATE, 'access.log'), `${new Date().toISOString()} ${req.method} ${shown} ${res.statusCode} ${Date.now() - t0}ms ua=${JSON.stringify(req.headers['user-agent'] || '')} accept=${JSON.stringify(req.headers.accept || '')}\n`);
     });
     if (url === '/healthz') { const ready = rootsReady(); res.writeHead(ready ? 200 : 503, { 'content-type': 'text/plain' }); return res.end(ready ? 'ok\n' : 'allowed roots unavailable or changed\n'); }
     const got = Buffer.from(url);

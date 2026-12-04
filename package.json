@@ -7,7 +7,8 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node start.mjs",
-    "test": "node test.mjs && node test-hardening.mjs"
+    "test": "node test.mjs && node test-hardening.mjs && node test-retention.mjs",
+    "test:runtime": "node test-runtime.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

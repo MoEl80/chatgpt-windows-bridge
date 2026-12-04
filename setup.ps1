@@ -228,13 +228,19 @@ Choose the bridge access level:
 }
 
 $cfg['port'] = $Port
-if ($Mode) { $cfg['mode'] = $Mode } elseif (-not $cfg.Contains('mode')) { $cfg['mode'] = 'full' }
+if ($Mode) { $cfg['mode'] = $Mode } elseif (-not $cfg.Contains('mode')) { $cfg['mode'] = 'read' }
 if ($PSBoundParameters.ContainsKey('Roots')) {
   # "-Roots C:\a,D:\b" arrives as one string under -File, so split on , and ;
   $list = @($Roots | ForEach-Object { $_ -split '[,;]' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
   foreach ($r in $list) { if (-not (Test-Path $r -PathType Container)) { throw "allowed folder does not exist: $r" } }
   $cfg['roots'] = @($list | ForEach-Object { (Resolve-Path $_).Path })
 } elseif (-not $cfg.Contains('roots')) { $cfg['roots'] = @() }
+if ($cfg['mode'] -eq 'read' -and -not @($cfg['roots']).Count) {
+  if ($PSBoundParameters.ContainsKey('Roots')) { throw 'Read-only mode requires at least one allowed folder.' }
+  $defaultRoot = Join-Path $env:USERPROFILE 'Documents'
+  if (-not (Test-Path -LiteralPath $defaultRoot -PathType Container)) { $defaultRoot = $env:USERPROFILE }
+  $cfg['roots'] = @($defaultRoot)
+}
 if ($Cwd) {
   if (-not (Test-Path $Cwd -PathType Container)) { throw "working directory does not exist: $Cwd" }
   $cfg['cwd'] = (Resolve-Path $Cwd).Path
@@ -246,7 +252,7 @@ $cfg['bash'] = $bash
 Done ("mode=$($cfg['mode'])  roots=" + $(if (@($cfg['roots']).Count) { @($cfg['roots']) -join '; ' } else { '(whole PC)' }))
 
 Step 'Self-test (local, temporary port and secrets)'
-& node test.mjs
+& npm test
 if ($LASTEXITCODE -ne 0) { throw 'self-test failed' }
 Done 'self-test passed'
 

@@ -37,13 +37,14 @@ export function loadConfig(overrides = {}) {
     bash: env.CHATGPT_BRIDGE_BASH || file.bash || 'C:\\Program Files\\Git\\bin\\bash.exe',
     cwd: env.CHATGPT_BRIDGE_CWD || file.cwd || os.homedir(),
     // "full" = all tools; "read" = only read_file and list_dir (no shell, no writes)
-    mode: (env.CHATGPT_BRIDGE_MODE || file.mode || 'full').toLowerCase(),
+    mode: (env.CHATGPT_BRIDGE_MODE || file.mode || 'read').toLowerCase(),
     // allowed folders for direct file tools and for run's working directory; empty = whole PC
     roots: list(env.CHATGPT_BRIDGE_ROOTS || file.roots || []),
     ...overrides,
   };
   if (!['full', 'read'].includes(cfg.mode)) throw new Error(`mode must be "full" or "read", got "${cfg.mode}"`);
-  cfg.roots = cfg.roots.map((r) => path.win32.resolve(r));
+  if (cfg.mode === 'read' && !cfg.roots.length) cfg.roots = [cfg.cwd];
+  cfg.roots = cfg.roots.map((r) => toWinPath(r, cfg.cwd));
   // with allowed folders set, the default working directory must be inside them lexically;
   // buildServer performs the stronger realpath/reparse-point check.
   if (cfg.roots.length && !insideRoots(path.win32.resolve(cfg.cwd), cfg.roots)) cfg.cwd = cfg.roots[0];
@@ -77,17 +78,27 @@ const sameSecret = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from
 // ---------- helpers ----------
 export function toWinPath(p, base = CONFIG.cwd) {
   if (typeof p !== 'string' || !p.trim()) throw new Error('path is required');
-  let s = p.trim();
+  let s = p;
   const m = /^\/([a-zA-Z])(\/|$)(.*)$/.exec(s); // Git Bash style /c/Users/me/x
   if (m) s = `${m[1].toUpperCase()}:\\${m[3]}`;
   s = s.replace(/\//g, '\\');
+  // Only ordinary Win32 file paths; reject device aliases, ADS and ambiguous names.
+  if (/^\\\\[?.]\\/.test(s)) throw new Error('Windows device paths are not supported');
+  const tail = s.replace(/^[A-Za-z]:/, '');
+  if (/^[A-Za-z]:[^\\]/.test(s)) throw new Error('drive-relative paths are not supported');
+  if (tail.includes(':')) throw new Error('alternate data streams are not supported');
+  for (const part of tail.split('\\')) {
+    if (!part || part === '.' || part === '..') continue;
+    if (/[. ]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3])(?:\.|$)/i.test(part))
+      throw new Error('ambiguous or reserved Windows path component: ' + part);
+  }
   return path.win32.resolve(base, s);
 }
-const sameOrChild = (file, root) => {
+function sameOrChild(file, root) {
   const f = path.win32.resolve(file).toLowerCase();
   const r = path.win32.resolve(root).toLowerCase().replace(/\\+$/, '');
   return f === r || f.startsWith(r + '\\');
-};
+}
 // The direct file tools never serve the bridge's own secrets/settings. Full-mode
 // run is intentionally an unrestricted shell under the Windows user and can bypass
 // this file-tool rule; the README and MCP instructions say that explicitly.
@@ -119,7 +130,6 @@ export function canonicalCandidate(file) {
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const ok = (text) => ({ content: [{ type: 'text', text }] });
 const fail = (text) => ({ content: [{ type: 'text', text: `ERROR: ${text}` }], isError: true });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function clip(text, from = 0) {
   const s = text.slice(from);
   if (s.length <= MAX_RETURN) return s;
@@ -180,7 +190,10 @@ function startJob(command, shell, cwd) {
   return job;
 }
 async function waitFor(job, sec) {
-  await Promise.race([job.finished, sleep(Math.max(0, sec) * 1000)]);
+  if (job.done || sec <= 0) return;
+  let timer;
+  try { await Promise.race([job.finished, new Promise(r => { timer = setTimeout(r, sec * 1000); })]); }
+  finally { clearTimeout(timer); }
 }
 function describe(job, fromChar = 0) {
   const secs = (((job.ended ?? Date.now()) - job.started) / 1000).toFixed(1);
@@ -210,18 +223,26 @@ function instructions(cfg) {
   ].filter(Boolean).join('\n');
 }
 
-function buildServer(cfg = CONFIG) {
-  const server = new McpServer({ name: 'chatgpt-windows-bridge', version: '1.0.0' }, { instructions: instructions(cfg) });
-  const full = cfg.mode === 'full';
-  const canonicalRoots = cfg.roots.map((r) => {
+function validatedRoots(cfg) {
+  return cfg.roots.map((r) => {
     if (!fs.existsSync(r) || !fs.statSync(r).isDirectory()) throw new Error(`allowed folder does not exist: ${r}`);
     return fs.realpathSync.native(r);
   });
+}
+function buildServer(cfg = CONFIG, canonicalRoots = validatedRoots(cfg)) {
+  const server = new McpServer({ name: 'chatgpt-windows-bridge', version: '1.0.0' }, { instructions: instructions(cfg) });
+  const full = cfg.mode === 'full';
+  const assertRegular = (st) => {
+    if (!st.isFile()) throw new Error('direct file tools require a regular file');
+    if (st.nlink > 1) throw new Error('direct file tools refuse multiply-linked files');
+  };
   const resolve = (p) => {
     const f = toWinPath(p, cfg.cwd);
     if (!insideRoots(f, cfg.roots)) throw new Error(`path is outside the allowed folders (${cfg.roots.join('; ')}): ${f}`);
     const real = canonicalCandidate(f);
-    if (!insideRoots(real, canonicalRoots)) throw new Error(`path resolves through a junction/reparse point outside the allowed folders (${cfg.roots.join('; ')}): ${f} -> ${real}`);
+    // realpath returns the on-disk spelling; avoid case-insensitive comparison
+    // here on Windows directories with case sensitivity enabled.
+    if (canonicalRoots.length && !canonicalRoots.some(r => { const prefix = r.replace(/\\+$/, ''); return real === r || real.startsWith(prefix + '\\'); })) throw new Error(`path resolves through a junction/reparse point outside the allowed folders (${cfg.roots.join('; ')}): ${f} -> ${real}`);
     if (isBridgeSecret(f) || isBridgeSecret(real)) throw new Error(`the bridge's own secret files cannot be read or changed by the direct file tools: ${f}`);
     return f;
   };
@@ -274,8 +295,12 @@ function buildServer(cfg = CONFIG) {
     const job = jobs.get(job_id);
     if (!job) return fail(`unknown job_id ${job_id}`);
     if (job.done) return ok(describe(job));
-    spawnSync('taskkill', ['/PID', String(job.proc.pid), '/T', '/F'], { windowsHide: true });
+    const killed = spawnSync('taskkill', ['/PID', String(job.proc.pid), '/T', '/F'], { windowsHide: true });
     await waitFor(job, 5);
+    if (!job.done || killed.error || killed.status !== 0) {
+      audit('job_stop', job_id, 'not confirmed');
+      return fail('taskkill did not confirm tree termination: ' + describe(job));
+    }
     audit('job_stop', job_id, 'stopped');
     return ok(describe(job));
   });
@@ -294,6 +319,7 @@ function buildServer(cfg = CONFIG) {
     try {
       const file = resolve(p);
       const st = await fsp.stat(file);
+      assertRegular(st);
       if (st.size > 50 * 1024 * 1024) return fail(`file is ${st.size} bytes; read_file handles files up to 50 MB${full ? ' (full mode can use run for deliberate large-file inspection)' : ''}`);
       if (encoding === 'base64' && st.size > 3_000_000) return fail(`file is ${st.size} bytes; base64 reads are limited to 3 MB`);
       const buf = await fsp.readFile(file);
@@ -327,7 +353,7 @@ function buildServer(cfg = CONFIG) {
       resolve(file);
       const st = await fsp.lstat(file).catch(() => null);
       if (st?.isSymbolicLink()) throw new Error(`refusing symlink destination ${file}`);
-      if (st && !st.isFile()) throw new Error(`${file} exists and is not a regular file`);
+      if (st) assertRegular(st);
       // The expected hash is checked after staging, immediately before rename. This is
       // optimistic concurrency protection; it intentionally does not claim to be a lock.
       await checkExpected(file, expected);
@@ -376,6 +402,7 @@ function buildServer(cfg = CONFIG) {
     try {
       const file = resolve(p);
       const st = await fsp.stat(file);
+      assertRegular(st);
       if (st.size > MAX_EDIT_BYTES) return fail(`file is ${st.size} bytes; edit_file handles UTF-8 files up to ${MAX_EDIT_BYTES} bytes`);
       const original = await fsp.readFile(file);
       if (expected_sha256) {
@@ -383,7 +410,9 @@ function buildServer(cfg = CONFIG) {
         const have = sha256(original);
         if (have !== expected_sha256.toLowerCase()) return fail(`file changed since you read it (sha256 now ${have}); read it again before editing`);
       }
+      // Buffer.toString silently replaces invalid sequences, corrupting unrelated bytes.
       const text = original.toString('utf8');
+      if (!Buffer.from(text, 'utf8').equals(original)) return fail('edit_file requires valid UTF-8; use a binary workflow');
       let oldS = old_string, newS = new_string;
       const count = (s) => (s ? text.split(s).length - 1 : 0);
       let n = count(oldS);
@@ -394,7 +423,7 @@ function buildServer(cfg = CONFIG) {
       if (n > 1 && !replace_all) return fail(`old_string occurs ${n} times; add more context or pass replace_all=true`);
       const out = replace_all ? text.split(oldS).join(newS) : text.replace(oldS, () => newS);
       const data = Buffer.from(out, 'utf8');
-      await atomicWrite(file, data, expected_sha256);
+      await atomicWrite(file, data, expected_sha256 ?? sha256(original));
       audit('edit_file', file, `ok x${replace_all ? n : 1}`);
       return ok(`edited ${file} (${replace_all ? n : 1} replacement${(replace_all ? n : 1) > 1 ? 's' : ''})\nsha256: ${sha256(data)}`);
     } catch (e) { return fail(e.message); }
@@ -444,7 +473,14 @@ function buildServer(cfg = CONFIG) {
 }
 
 // ---------- HTTP ----------
-export function startHttp({ port = PORT, token = loadToken(), config = CONFIG, bridgeKey = loadBridgeKey() } = {}) {
+export async function startHttp({ port = PORT, token = loadToken(), config = CONFIG, bridgeKey = loadBridgeKey() } = {}) {
+  // Pin canonical roots for this server's lifetime; a replacement junction must
+  // not silently redefine the security boundary on the next request.
+  const canonicalRoots = validatedRoots(config);
+  const rootsReady = () => {
+    try { return validatedRoots(config).every((r, i) => r === canonicalRoots[i]); }
+    catch { return false; }
+  };
   const mcpPath = `/${token}/mcp`;
   const want = Buffer.from(mcpPath);
   const httpServer = http.createServer(async (req, res) => {
@@ -454,15 +490,16 @@ export function startHttp({ port = PORT, token = loadToken(), config = CONFIG, b
       const shown = url.split(token).join('<secret>');
       fs.appendFile(path.join(STATE, 'access.log'), `${new Date().toISOString()} ${req.method} ${shown} ${res.statusCode} ${Date.now() - t0}ms ua=${JSON.stringify(req.headers['user-agent'] || '')} accept=${JSON.stringify(req.headers.accept || '')}\n`, () => {});
     });
-    if (url === '/healthz') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('ok\n'); }
+    if (url === '/healthz') { const ready = rootsReady(); res.writeHead(ready ? 200 : 503, { 'content-type': 'text/plain' }); return res.end(ready ? 'ok\n' : 'allowed roots unavailable or changed\n'); }
     const got = Buffer.from(url);
     if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) { res.writeHead(404); return res.end(); }
     if (bridgeKey && !sameSecret(req.headers['x-bridge-key'] || '', bridgeKey)) { res.writeHead(401); return res.end(); }
     if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }); return res.end(); }
-    const server = buildServer(config);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    res.on('close', () => { transport.close(); server.close(); });
+    if (!rootsReady()) { res.writeHead(503); return res.end('allowed roots unavailable or changed'); }
     try {
+      const server = buildServer(config, canonicalRoots);
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on('close', () => { transport.close(); server.close(); });
       await server.connect(transport);
       await transport.handleRequest(req, res);
     } catch (e) {

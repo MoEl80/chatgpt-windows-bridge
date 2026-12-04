@@ -1,5 +1,15 @@
 # Changelog
 
+## December 2026 hardening update
+
+- Pin allowed roots for the lifetime of the server, refuse redirected roots, and return HTTP 503 when they are unavailable. Validate roots before listening.
+- Refuse multiply-linked files and ambiguous Windows paths (device names, alternate data streams and trailing dots/spaces).
+- Reject invalid UTF-8 edits without changing bytes, and check the original hash on every edit.
+- Default unspecified access to read-only, require configuration for the launcher, and run regression tests during setup.
+- Clear completed wait timers and report job-stop failures rather than claiming successful termination.
+- Update transitive cross-spawn to 7.1.2 to resolve reported Windows command/argument injection advisories.
+- Add real Windows regression tests; document job-output log sensitivity and application-level filesystem race limitations.
+
 ## November 2026 hardening update
 
 Changes since the first public version, after independent reviews:

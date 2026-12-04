@@ -43,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 
 Paste the tunnel ID and API key when asked. **The API key does not appear on screen while you paste it; that is normal — press Enter.**
 
-On a fresh install, setup asks you to choose:
+On a fresh interactive install, setup asks you to choose (non-interactive setup without an explicit mode defaults to read-only):
 
 1. **Read-only, one folder — recommended.** Only `read_file` and `list_dir` are exposed.
 2. **Full tools, one folder for direct file tools/default working directory.** `run` is still an unrestricted shell as your Windows user and is **not sandboxed by Roots**.
@@ -88,7 +88,8 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 -Mode read -Roots C:\Projects
 Only `read_file` and `list_dir` are offered. The bridge:
 
 - limits those tools to the configured Roots;
-- resolves NTFS junctions/reparse points before allowing access, so a junction inside an allowed root cannot be used to escape to another folder;
+- resolves NTFS junctions/reparse points before allowing access; pins the canonical roots at startup and refuses requests if they are redirected;
+- rejects Windows device paths, alternate data streams, ambiguous path components and multiply-linked files;
 - refuses its own `.state` secret files and `config.json` through the direct file tools.
 
 This is the safer mode when you only need ChatGPT to inspect files.
@@ -109,7 +110,7 @@ The direct `read_file`, `write_file` and `edit_file` tools still refuse `.state`
 - Do not combine powerful PC access with untrusted web pages, emails or files unless you are prepared for prompt-injection risk. Hidden text can try to persuade the model to use tools in ways you did not intend.
 - In full mode, consider running the bridge under a dedicated standard Windows account if you need a real OS-level boundary around what the shell can access.
 - `.state` contains credentials and operational logs. Do not share it.
-- `calls.log` stores tool metadata and a SHA256/length fingerprint for shell commands, **not the raw command text**.
+- `calls.log` stores tool metadata and a SHA256/length fingerprint for shell commands, **not the raw command text**. Job logs still retain command output, which may include sensitive data.
 
 ## File safety details
 
@@ -117,7 +118,8 @@ The direct `read_file`, `write_file` and `edit_file` tools still refuse `.state`
 - `expected_sha256` is checked **after staging, immediately before replacement**, reducing the stale-write race. It is not a lock against a writer racing the final check/rename.
 - Symlink destinations are refused.
 - Allowed-root checks resolve existing junctions/reparse points and the nearest existing parent for new paths.
-- `edit_file` is for UTF-8 text and is capped at 50 MB. Editing arbitrary non-UTF-8 text safely is still a known limitation; use binary/base64 workflows or a deliberate shell command when appropriate.
+- `edit_file` rejects invalid UTF-8 rather than silently corrupting bytes, and is capped at 50 MB. It checks the original hash even when no hash is supplied. Use binary/base64 workflows or a deliberate shell command for other encodings.
+- Root checks are application-level defenses, not an OS sandbox against another local process actively racing filesystem operations. Use a dedicated standard Windows account for stronger isolation.
 
 ## Turning it off
 
@@ -136,7 +138,7 @@ Then, for a complete cut-off:
 
 ## If something is wrong
 
-- Check `http://127.0.0.1:8797/healthz` (8797 is the default port). It should say `ok`.
+- Check `http://127.0.0.1:8797/healthz` (8797 is the default port). It should say `ok`. If an allowed root disappears or is redirected after startup, it returns HTTP 503 instead; restore the intended folder and restart only when appropriate.
 - Check `.state\server.log` and `.state\tunnel.log`.
 - **Port already in use:** run `powershell -ExecutionPolicy Bypass -File restart.ps1`, or rerun setup with another `-Port`.
 - **tunnel-client could not start:** antivirus/security software may have blocked `tunnel\tunnel-client.exe`.

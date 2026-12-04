@@ -14,9 +14,10 @@ const KEY_FILE = path.join(STATE, 'control-plane-api-key');
 const PROFILE = path.join(STATE, 'tunnel-client.yaml'); // holds tunnel_id + local MCP URL (secret path)
 const BRIDGE_KEY = path.join(STATE, 'bridge-key');
 const TOKEN_FILE = path.join(STATE, 'token');
+const CONFIG_FILE = path.join(HERE, 'config.json');
 const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
 
-const missingAtStart = [EXE, KEY_FILE, PROFILE, BRIDGE_KEY, TOKEN_FILE].find((f) => !fs.existsSync(f));
+const missingAtStart = [EXE, KEY_FILE, PROFILE, BRIDGE_KEY, TOKEN_FILE, CONFIG_FILE].find((f) => !fs.existsSync(f));
 if (missingAtStart) {
   log(`FATAL: required bridge file is missing: ${missingAtStart}. Run setup.ps1 to repair the installation.`);
   process.exit(1);
@@ -44,7 +45,7 @@ process.once('SIGTERM', stop);
 
 function runTunnel(attempt = 0) {
   if (stopping) return;
-  const missing = [EXE, KEY_FILE, PROFILE, BRIDGE_KEY, TOKEN_FILE].find((f) => !fs.existsSync(f));
+  const missing = [EXE, KEY_FILE, PROFILE, BRIDGE_KEY, TOKEN_FILE, CONFIG_FILE].find((f) => !fs.existsSync(f));
   if (missing) {
     log(`FATAL: required bridge file disappeared: ${missing}. Exiting so the logon task can retry; run setup.ps1 if it does not recover.`);
     process.exit(1);

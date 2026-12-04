@@ -137,6 +137,8 @@ Use a distinct `-TaskName` and `-Port` for each checkout. Setup, restart and uni
 
 Run `npm test` for local regression tests, `npm run test:runtime` for a resource stress test, or `powershell -ExecutionPolicy Bypass -File test-task.ps1` for the opt-in Windows Scheduled Task integration test (creates and removes an isolated fixture task, no real tunnel).
 
+Run `npm run test:tunnel` after downloading tunnel-client to verify MCP discovery, read-only access and file-based bridge-key header forwarding through the official local dev proxy. No hosted tunnel or credentials are required; this does not verify the hosted control plane.
+
 ## Turning it off
 
 To stop and remove the automatic bridge task:

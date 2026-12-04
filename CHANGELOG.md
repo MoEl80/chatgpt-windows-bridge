@@ -1,5 +1,10 @@
 # Changelog
 
+## December 2026 local tunnel integration
+
+- Store the file-based bridge-key header reference in the generated tunnel profile so doctor and the runtime use consistent authentication.
+- Add a credential-free integration test using the official tunnel-client local dev proxy, including read-only tool discovery and authenticated fixture reads.
+
 ## December 2026 installer and launcher follow-up
 
 - Use a shell-free scheduled-task launcher with bounded server and tunnel logs.

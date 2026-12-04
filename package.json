@@ -8,7 +8,8 @@
   "scripts": {
     "start": "node start.mjs",
     "test": "node test.mjs && node test-hardening.mjs && node test-retention.mjs && node test-launcher.mjs",
-    "test:runtime": "node test-runtime.mjs"
+    "test:runtime": "node test-runtime.mjs",
+    "test:tunnel": "node test-tunnel-local.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

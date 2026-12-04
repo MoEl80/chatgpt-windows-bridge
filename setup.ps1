@@ -172,6 +172,8 @@ if (-not ($apiKey -match '^sk-[A-Za-z0-9_-]{20,}$')) { throw 'that does not look
 Set-Content -Path $keyPath -Value $apiKey -Encoding ascii -NoNewline
 Done 'API key saved to .state\control-plane-api-key (only your user can read it)'
 
+$bridgeKeyRef = 'file:' + ((Join-Path $state 'bridge-key').Replace([char]92, [char]47))
+$bridgeKeyYaml = ConvertTo-Json -InputObject $bridgeKeyRef -Compress
 $yaml = @"
 config_version: 1
 control_plane:
@@ -189,8 +191,10 @@ mcp:
   server_urls:
     - channel: main
       url: "http://127.0.0.1:$Port/$token/mcp"
+  extra_headers:
+    X-Bridge-Key: $bridgeKeyYaml
 "@
-Set-Content -Path $profilePath -Value $yaml -Encoding ascii
+[System.IO.File]::WriteAllText($profilePath, $yaml, $utf8NoBom)
 Done 'wrote .state\tunnel-client.yaml'
 
 Step 'Settings (config.json)'

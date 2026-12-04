@@ -11,6 +11,7 @@ param(
   [ValidateSet('full', 'read')][string]$Mode,
   [string[]]$Roots,                        # optional allowed folders, e.g. -Roots C:\Projects,D:\Notes
   [string]$Cwd,                            # default working directory (default: your user folder)
+  [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$TaskName = 'ChatGPT-Windows-Bridge',
   [ValidateRange(1024,65534)][int]$Port = 8797,
   [switch]$NewSecrets,                     # make a new secret path and bridge key
   [switch]$DownloadOnly,                   # only install dependencies and tunnel-client
@@ -24,7 +25,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $here
 $state = Join-Path $here '.state'
 $tunnelDir = Join-Path $here 'tunnel'
-$taskName = 'ChatGPT-Windows-Bridge'
+. (Join-Path $here 'task-safety.ps1')
 function Step($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
 function Done($m) { Write-Host "   OK  $m" -ForegroundColor Green }
 $mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -37,10 +38,8 @@ function Lock-File($path) {
 function New-Secret { $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); ([Convert]::ToBase64String($b)).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
 function Stop-RunningBridge {
   # Stop the normal scheduled cmd -> node -> tunnel-client tree before changing binaries/config.
-  Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-  $logPattern = [regex]::Escape((Join-Path $here '.state\server.log'))
-  Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object { $_.CommandLine -match $logPattern } |
-    ForEach-Object { & taskkill /PID $_.ProcessId /T /F | Out-Null }
+  Stop-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+  Stop-BridgeProcesses $here
   Start-Sleep -Milliseconds 500
 }
 function Read-SafeRoot([string]$Prompt) {
@@ -67,9 +66,9 @@ if (-not $bash) { throw 'Git for Windows was not found. Install it from https://
 $bash = (Resolve-Path $bash).Path
 Done "Git Bash $bash"
 
+$existingTask = Get-OwnedBridgeTask $TaskName $here
 New-Item -ItemType Directory -Force -Path $state | Out-Null
 Lock-File $state
-$existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($existingTask) {
   Step 'Stopping the existing bridge copy'
   Stop-RunningBridge
@@ -132,7 +131,7 @@ if ($needTunnelUpdate) {
   Done "already current: $installedVersion windows-$arch"
 }
 if ($DownloadOnly) {
-  if ($existingTask) { Start-ScheduledTask -TaskName $taskName; Done 'existing bridge task restarted' }
+  if ($existingTask) { Start-ScheduledTask -TaskPath '\' -TaskName $taskName; Done 'existing bridge task restarted' }
   Write-Host "`nDownload-only run finished."
   exit 0
 }
@@ -258,13 +257,13 @@ Done 'self-test passed'
 
 if ($NoTask) {
   if ($existingTask) {
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item (Join-Path $here 'run-server.vbs') -ErrorAction SilentlyContinue
     Done 'existing logon task removed because -NoTask was requested'
   }
 } else {
   Step 'Installing the logon task'
-  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'install-task.ps1') -Port $Port
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'install-task.ps1') -Port $Port -TaskName $TaskName
   if ($LASTEXITCODE -ne 0) { throw 'install-task.ps1 failed' }
   Step 'Checking that the bridge is running'
   $ok = $false
@@ -283,6 +282,21 @@ try {
 }
 if ($doctorCode -ne 0) { throw 'tunnel-client doctor reported a problem. Setup is not complete; check the lines above and .state\tunnel.log.' }
 Done 'doctor passed'
+if (-not $NoTask) {
+  Step 'Checking tunnel readiness'
+  $ready = $false
+  for ($i = 0; $i -lt 45; $i++) {
+    try {
+      if ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$($Port + 1)/readyz").StatusCode -eq 200) { $ready = $true; break }
+    } catch {}
+    Start-Sleep -Seconds 2
+  }
+  if (-not $ready) { throw 'Tunnel is not ready. Setup is not complete; check .state	unnel.log.' }
+  Done 'tunnel ready'
+} else {
+  Write-Host 'Configuration and doctor completed. -NoTask did not start the bridge; run node launch.mjs manually before connecting ChatGPT.'
+  exit 0
+}
 
 Write-Host @"
 

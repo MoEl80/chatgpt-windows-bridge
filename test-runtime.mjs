@@ -33,7 +33,7 @@ try{
  console.log('PASS real MCP 9 MiB output cap, offsets, tail and exit code');
  // Missing tunnel prerequisites must fail before opening a port; use a fake, empty installation.
  const install=path.join(root,'fake-install');fs.mkdirSync(install);
- for(const name of ['start.mjs','server.mjs','job-retention.mjs'])fs.copyFileSync(path.join(here,name),path.join(install,name));
+ for(const name of ['start.mjs','server.mjs','job-retention.mjs','launcher-logs.mjs','launch.mjs'])fs.copyFileSync(path.join(here,name),path.join(install,name));
  fs.symlinkSync(path.join(here,'node_modules'),path.join(install,'node_modules'),'junction');
  const start=spawnSync(process.execPath,[path.join(install,'start.mjs')],{encoding:'utf8',timeout:15000,windowsHide:true,env:{...process.env,CHATGPT_BRIDGE_PORT:'0'}});
  assert.equal(start.status,1,start.error?.message||start.stdout+start.stderr);assert.match(start.stdout+start.stderr,/FATAL: required bridge file is missing/);

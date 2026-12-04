@@ -1,5 +1,12 @@
 # Changelog
 
+## December 2026 installer and launcher follow-up
+
+- Use a shell-free scheduled-task launcher with bounded server and tunnel logs.
+- Refuse task-name collisions across checkouts; allow an explicit distinct task name.
+- Check actual tunnel readiness before setup reports success and distinguish configuration-only setup.
+- Add launcher logging tests and an opt-in real Windows task installation/restart/removal test.
+
 ## December 2026 runtime follow-up
 
 - Bound concurrent jobs, retained completed results and per-job logs; rotate audit/access logs. Report truncated output and log failures separately.

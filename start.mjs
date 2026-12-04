@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startHttp } from './server.mjs';
+import { pipeRotatingLog } from './launcher-logs.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATE = path.join(HERE, '.state');
@@ -37,7 +38,7 @@ let child = null;
 let stopping = false;
 const stop = () => {
   stopping = true;
-  try { if (child) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch {}
+  try { if (child?.pid) { const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); killer.on('error', () => { try { child.kill(); } catch {} }); } } catch {}
   setTimeout(() => process.exit(0), 500);
 };
 process.once('SIGINT', stop);
@@ -51,21 +52,22 @@ function runTunnel(attempt = 0) {
     process.exit(1);
   }
   const key = fs.readFileSync(KEY_FILE, 'utf8').trim();
-  const out = fs.openSync(path.join(STATE, 'tunnel.log'), 'a');
+  let logs;
   const args = ['run', '--config', PROFILE, '--mcp.extra-headers', `X-Bridge-Key: file:${BRIDGE_KEY.replace(/\\/g, '/')}`];
   const started = Date.now();
   let restarted = false;
   const again = (why) => {
     if (restarted || stopping) return;
     restarted = true;
-    try { fs.closeSync(out); } catch {}
+    if (logs?.failed) log('WARNING: tunnel log write failed');
     const ranFor = Date.now() - started;
     const next = ranFor > 60_000 ? 0 : attempt + 1;
     const delay = Math.min(60_000, 2_000 * 2 ** Math.min(next, 5));
     log(`tunnel-client ${why} after ${Math.round(ranFor / 1000)}s; restarting in ${delay / 1000}s`);
     setTimeout(() => runTunnel(next), delay);
   };
-  child = spawn(EXE, args, { cwd: path.dirname(EXE), windowsHide: true, stdio: ['ignore', out, out], env: { ...process.env, CONTROL_PLANE_API_KEY: key } });
+  child = spawn(EXE, args, { cwd: path.dirname(EXE), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CONTROL_PLANE_API_KEY: key } });
+  logs = pipeRotatingLog(child, path.join(STATE, 'tunnel.log'));
   log(`tunnel-client started pid ${child.pid} (config ${PROFILE})`);
   // 'error' fires instead of 'exit' when Windows refuses to start the exe (antivirus, blocked file)
   child.on('error', (e) => again(`could not start (${e.message}; check that antivirus did not block tunnel\\tunnel-client.exe)`));

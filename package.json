@@ -7,7 +7,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node start.mjs",
-    "test": "node test.mjs && node test-hardening.mjs && node test-retention.mjs",
+    "test": "node test.mjs && node test-hardening.mjs && node test-retention.mjs && node test-launcher.mjs",
     "test:runtime": "node test-runtime.mjs"
   },
   "dependencies": {

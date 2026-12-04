@@ -57,7 +57,7 @@ The installer then:
 - writes `config.json` as UTF-8 without a BOM;
 - runs the local end-to-end self-test;
 - installs/starts the per-user logon task unless `-NoTask` is used;
-- requires the local health check and `tunnel-client doctor` to pass before it prints **All set**.
+- requires the local health check, `tunnel-client doctor` and tunnel readiness to pass before it prints **All set**.
 
 Re-running `setup.ps1` keeps your bridge secrets unless you pass `-NewSecrets`, stops the scheduled copy before changing binaries/config, and updates `tunnel-client` when OpenAI has a newer public release.
 
@@ -126,8 +126,16 @@ The direct `read_file`, `write_file` and `edit_file` tools still refuse `.state`
 - Up to 8 simultaneous shell jobs; finish or stop an existing job to start another.
 - The most recent 32 completed jobs are available through job tools. Completed output retains its last 256,000 characters in memory, with earlier output offsets reported explicitly.
 - Individual job logs stop at 8 MiB; the bridge keeps the newest 64 completed job logs (plus active jobs). Older generated job logs are removed as new jobs start. Copy logs you need to retain elsewhere.
-- Access and tool audit logs rotate at 5 MiB with two backups each. Launcher and tunnel logs are separate.
+- Access and tool audit logs rotate at 5 MiB with two backups each. Launcher and tunnel logs also rotate at 5 MiB with two backups each; the scheduled task uses a shell-free Node supervisor.
 - The command exit code and log-write status are independent; a log failure is reported without crashing the command.
+
+## Separate installations and testing
+
+Use a distinct `-TaskName` and `-Port` for each checkout. Setup, restart and uninstall refuse a task owned by a different checkout. Use the same task name for updates and removal.
+
+`setup.ps1 -DownloadOnly -TaskName MyTestBridge -Port 18797` downloads dependencies and verifies the tunnel-client release without creating a new tunnel or registering a task. `-NoTask` does not start the bridge; after configuration/doctor, launch it manually with `node launch.mjs`.
+
+Run `npm test` for local regression tests, `npm run test:runtime` for a resource stress test, or `powershell -ExecutionPolicy Bypass -File test-task.ps1` for the opt-in Windows Scheduled Task integration test (creates and removes an isolated fixture task, no real tunnel).
 
 ## Turning it off
 
